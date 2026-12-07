@@ -1,4 +1,4 @@
-# Copyright 1999-2025 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
@@ -6,16 +6,16 @@ EAPI=8
 inherit autotools edos2unix flag-o-matic multilib multilib-minimal pam db-use systemd toolchain-funcs tmpfiles
 
 SASLAUTHD_CONF_VER="2.1.26"
-MY_PATCH_VER="${PN}-2.1.28-r4-patches"
+MY_PATCH_VER="${PN}-2.1.28-r6-patches"
 DESCRIPTION="The Cyrus SASL (Simple Authentication and Security Layer)"
 HOMEPAGE="https://www.cyrusimap.org/sasl/"
 SRC_URI="https://github.com/cyrusimap/${PN}/releases/download/${P}/${P}.tar.gz"
-SRC_URI+=" https://dev.gentoo.org/~grobian/distfiles/${MY_PATCH_VER}.tar.xz"
+SRC_URI+=" https://www.applied-asynchrony.com/distfiles/${MY_PATCH_VER}.tar.xz"
 
 LICENSE="BSD-with-attribution"
 SLOT="2"
-KEYWORDS="~alpha amd64 arm arm64 hppa ~loong ~mips ppc ppc64 ~riscv ~s390 sparc x86 ~amd64-linux ~x86-linux ~arm64-macos ~ppc-macos ~x64-macos ~x64-solaris"
-IUSE="authdaemond berkdb gdbm kerberos ldapdb openldap mysql pam postgres sample selinux sqlite srp ssl static-libs urandom"
+KEYWORDS="~alpha amd64 arm arm64 ~hppa ~loong ~mips ppc ppc64 ~riscv ~s390 ~sparc x86 ~arm64-macos ~x64-macos ~x64-solaris"
+IUSE="authdaemond berkdb gdbm kerberos ldapdb openldap mysql ntlm pam postgres selinux sqlite srp ssl static-libs urandom"
 REQUIRED_USE="ldapdb? ( openldap )"
 
 # See bug #855890 for sys-libs/db slot
@@ -47,11 +47,6 @@ PATCHES=(
 
 src_prepare() {
 	default
-
-	# Use plugindir for sasldir
-	# https://github.com/cyrusimap/cyrus-sasl/issues/339 (I think)
-	sed -i '/^sasldir =/s:=.*:= $(plugindir):' \
-		"${S}"/plugins/Makefile.{am,in} || die "sed failed"
 
 	# bug #486740 and bug #468556 (dropped AM_CONFIG_HEADER sed in 2.1.28)
 	sed -i -e 's:AC_CONFIG_MACRO_DIR:AC_CONFIG_MACRO_DIRS:g' configure.ac || die
@@ -97,7 +92,6 @@ src_configure() {
 multilib_src_configure() {
 	local myeconfargs=(
 		--enable-login
-		--enable-ntlm
 		--enable-auth-sasldb
 		--disable-cmulocal
 		--disable-krb4
@@ -114,7 +108,7 @@ multilib_src_configure() {
 		$(use_with pam)
 		$(use_with openldap ldap)
 		$(use_enable ldapdb)
-		$(multilib_native_use_enable sample)
+		$(use_enable ntlm)
 		$(use_enable kerberos gssapi)
 		$(multilib_native_use_with mysql mysql "${EPREFIX}/usr/$(get_libdir)")
 		$(multilib_native_use_with postgres pgsql "${EPREFIX}/usr/$(get_libdir)/postgresql")
@@ -168,13 +162,6 @@ multilib_src_install() {
 	default
 
 	if multilib_is_native_abi; then
-		if use sample ; then
-			docinto sample
-			dodoc "${S}"/sample/*.c
-			exeinto /usr/share/doc/${P}/sample
-			doexe sample/client sample/server
-		fi
-
 		dosbin saslauthd/testsaslauthd
 		keepdir /etc/sasl2
 
@@ -200,7 +187,7 @@ multilib_src_install_all() {
 
 	# Reset docinto to default value (bug #674296)
 	docinto
-	dodoc AUTHORS ChangeLog doc/legacy/TODO
+	dodoc AUTHORS ChangeLog doc/legacy/TODO "${FILESDIR}"/README.sample
 	newdoc pwcheck/README README.pwcheck
 
 	newdoc docsrc/sasl/release-notes/$(ver_cut 1-2)/index.rst release-notes
