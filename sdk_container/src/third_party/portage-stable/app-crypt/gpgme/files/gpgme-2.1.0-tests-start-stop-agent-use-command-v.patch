@@ -20,8 +20,8 @@ Signed-off-by: Sam James <sam@gentoo.org>
  
  GPG_AGENT_INFO=
  export GPG_AGENT_INFO
--GPG_AGENT=$(which gpg-agent)
-+GPG_AGENT=$(command -v gpg-agent)
+-GPG_AGENT=$(which gpg-agent$EXEEXT)
++GPG_AGENT=$(command -v gpg-agent$EXEEXT)
  
  token=$(echo "gpgme-$(pwd)" | tr ' ' '_')
  
