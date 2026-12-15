@@ -1,11 +1,12 @@
-# Copyright 1999-2025 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-PYTHON_COMPAT=( python3_{11..13} )
+PYTHON_COMPAT=( python3_{12..14} )
 PYTHON_REQ_USE="threads(+),xml(+)"
-inherit python-single-r1 flag-o-matic waf-utils multilib-minimal linux-info systemd pam tmpfiles
+VERIFY_SIG_OPENPGP_KEY_PATH=/usr/share/openpgp-keys/samba.asc
+inherit python-single-r1 flag-o-matic waf-utils multilib-minimal linux-info optfeature systemd pam tmpfiles verify-sig
 
 DESCRIPTION="Samba Suite Version 4"
 HOMEPAGE="https://samba.org/"
@@ -13,15 +14,21 @@ HOMEPAGE="https://samba.org/"
 MY_PV="${PV/_rc/rc}"
 MY_P="${PN}-${MY_PV}"
 if [[ ${PV} == *_rc* ]]; then
-	SRC_URI="https://download.samba.org/pub/samba/rc/${MY_P}.tar.gz"
+	SRC_URI="
+		https://download.samba.org/pub/samba/rc/${MY_P}.tar.gz
+		verify-sig? ( https://download.samba.org/pub/samba/rc/${MY_P}.tar.asc )
+	"
 else
-	SRC_URI="https://download.samba.org/pub/samba/stable/${MY_P}.tar.gz"
-	KEYWORDS="~alpha ~amd64 ~arm ~arm64 ~hppa ~loong ~mips ~ppc ~ppc64 ~riscv ~sparc ~x86"
+	SRC_URI="
+		https://download.samba.org/pub/samba/stable/${MY_P}.tar.gz
+		verify-sig? ( https://download.samba.org/pub/samba/stable/${MY_P}.tar.asc )
+	"
+	KEYWORDS="~amd64 ~arm ~arm64 ~hppa ~loong ~mips ~ppc ~ppc64 ~riscv ~sparc ~x86"
 fi
 S="${WORKDIR}/${MY_P}"
 
 LICENSE="GPL-3"
-SLOT="0/2.10.0"
+SLOT="0/2.11.0"
 IUSE="acl addc ads ceph client cluster cups debug fam glusterfs gpg"
 IUSE+=" iprint json ldap llvm-libunwind lmdb pam profiling-data python quota"
 IUSE+=" +regedit selinux snapper spotlight syslog system-heimdal +system-mitkrb5"
@@ -57,9 +64,9 @@ MULTILIB_WRAPPED_HEADERS=(
 	/usr/include/samba-4.0/ctdb_version.h
 )
 
-TALLOC_VERSION="2.4.2"
-TDB_VERSION="1.4.12"
-TEVENT_VERSION="0.16.1"
+TALLOC_VERSION="2.4.3"
+TDB_VERSION="1.4.14"
+TEVENT_VERSION="0.17.1"
 
 COMMON_DEPEND="
 	>=app-arch/libarchive-3.1.2:=[${MULTILIB_USEDEP}]
@@ -70,6 +77,7 @@ COMMON_DEPEND="
 	dev-libs/popt[${MULTILIB_USEDEP}]
 	dev-perl/Parse-Yapp
 	>=net-libs/gnutls-3.4.7:=[${MULTILIB_USEDEP}]
+	>=net-libs/ngtcp2-1.12.0[gnutls,${MULTILIB_USEDEP}]
 	>=sys-fs/e2fsprogs-1.46.4-r51[${MULTILIB_USEDEP}]
 	!sys-libs/ldb
 	sys-libs/libcap[${MULTILIB_USEDEP}]
@@ -79,16 +87,20 @@ COMMON_DEPEND="
 	>=sys-libs/talloc-${TALLOC_VERSION}[${MULTILIB_USEDEP}]
 	>=sys-libs/tdb-${TDB_VERSION}[${MULTILIB_USEDEP}]
 	>=sys-libs/tevent-${TEVENT_VERSION}[${MULTILIB_USEDEP}]
-	sys-libs/zlib[${MULTILIB_USEDEP}]
+	virtual/zlib:=[${MULTILIB_USEDEP}]
 	virtual/libcrypt:=[${MULTILIB_USEDEP}]
 	virtual/libiconv
 	$(python_gen_cond_dep '
 		addc? (
+			dev-python/cryptography[${PYTHON_USEDEP}]
 			dev-python/dnspython:=[${PYTHON_USEDEP}]
 			dev-python/markdown[${PYTHON_USEDEP}]
+			net-dns/bind[gssapi]
 		)
 		ads? (
+			dev-python/cryptography[${PYTHON_USEDEP}]
 			dev-python/dnspython:=[${PYTHON_USEDEP}]
+			dev-python/markdown[${PYTHON_USEDEP}]
 			net-dns/bind[gssapi]
 		)
 	')
@@ -135,14 +147,17 @@ DEPEND="${COMMON_DEPEND}
 		)
 	)"
 RDEPEND="${COMMON_DEPEND}
-	client? ( net-fs/cifs-utils[ads?] )
 	python? ( ${PYTHON_DEPS} )
 	selinux? ( sec-policy/selinux-samba )
+"
+PDEPEND="
+	client? ( net-fs/cifs-utils[ads?] )
 "
 BDEPEND="${PYTHON_DEPS}
 	app-text/docbook-xsl-stylesheets
 	dev-libs/libxslt
 	virtual/pkgconfig
+	verify-sig? ( sec-keys/openpgp-keys-samba )
 "
 
 PATCHES=(
@@ -155,8 +170,6 @@ WAF_BINARY="${S}/buildtools/bin/waf"
 SHAREDMODS=""
 
 pkg_setup() {
-	# Package fails to build with distcc
-	export DISTCC_DISABLE=1
 	export PYTHONHASHSEED=1
 
 	python-single-r1_pkg_setup
@@ -166,6 +179,18 @@ pkg_setup() {
 		SHAREDMODS+=",idmap_rid,idmap_tdb2,idmap_ad"
 	elif use ads ; then
 		SHAREDMODS+=",idmap_ad"
+	fi
+}
+
+src_unpack() {
+	# Upstream sign the decompressed .tar
+	if use verify-sig; then
+		einfo "Unpacking ${P}.tar.gz ..."
+		verify-sig_verify_detached - "${DISTDIR}/${MY_P}.tar.asc" \
+			< <(gzip -cd "${DISTDIR}/${MY_P}.tar.gz" | tee >(tar -xf -))
+		assert "Unpack failed"
+	else
+		default
 	fi
 }
 
@@ -249,6 +274,8 @@ multilib_src_configure() {
 		EOF
 	fi
 
+	bundled_libs="libquic,${bundled_libs}"
+
 	local myconf=(
 		--enable-fhs
 		--sysconfdir="${EPREFIX}/etc"
@@ -287,7 +314,7 @@ multilib_src_configure() {
 		$(multilib_native_usex python '' '--disable-python')
 		$(multilib_native_use_enable zeroconf avahi)
 		$(multilib_native_usex test '--enable-selftest' '')
-		$(usev system-mitkrb5 "--with-system-mitkrb5 ${ESYSROOT}/usr $(multilib_native_usex addc --with-experimental-mit-ad-dc '')")
+		$(usev system-mitkrb5 "--with-system-mitkrb5 $(multilib_native_usex addc --with-experimental-mit-ad-dc '')")
 		$(use_with ads)
 		$(use_with debug lttng)
 		$(use_with ldap)
@@ -303,6 +330,8 @@ multilib_src_configure() {
 	else
 		myconf+=( --with-shared-modules=DEFAULT,!vfs_snapper )
 	fi
+
+	append-ldflags $(test-flags-CCLD -Wl,--undefined-version) # bug 914898
 
 	append-cppflags "-I${ESYSROOT}/usr/include/et"
 
@@ -384,4 +413,8 @@ multilib_src_install() {
 
 pkg_postinst() {
 	tmpfiles_process samba.conf
+
+	if use addc || use ads ; then
+		optfeature "Hide passwords from command line when using samba-tool or samba-gpupdate" dev-python/setproctitle
+	fi
 }
