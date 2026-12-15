@@ -1,39 +1,34 @@
-# Copyright 2012-2025 Gentoo Authors
+# Copyright 2012-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-inherit multilib multilib-minimal
+MESON_USE_PKGCONFIG=NO
+
+inherit meson-multilib multilib
 
 if [[ ${PV} == 9999 ]] ; then
-	inherit autotools git-r3
+	inherit git-r3
 	EGIT_REPO_URI="https://github.com/pkgconf/pkgconf"
 else
 	SRC_URI="https://distfiles.ariadne.space/${PN}/${P}.tar.xz"
-	KEYWORDS="~alpha ~amd64 ~arm ~arm64 ~hppa ~loong ~m68k ~mips ~ppc ~ppc64 ~riscv ~s390 ~sparc ~x86 ~amd64-linux ~arm64-macos ~ppc-macos ~x64-macos ~x64-solaris"
+
+	if [[ $(ver_cut 3) -lt 90 ]] ; then
+		KEYWORDS="~alpha ~amd64 ~arm ~arm64 ~hppa ~loong ~m68k ~mips ~ppc ~ppc64 ~riscv ~s390 ~sparc ~x86 ~arm64-macos ~x64-macos ~x64-solaris"
+	fi
 fi
 
 DESCRIPTION="pkg-config compatible replacement with no dependencies other than C99"
 HOMEPAGE="https://github.com/pkgconf/pkgconf"
 
 LICENSE="ISC"
-SLOT="0/7"
-IUSE="+native-symlinks test"
+SLOT="0/8"
+IUSE="+native-symlinks"
 
-RESTRICT="!test? ( test )"
-
-BDEPEND="
-	test? (
-		dev-libs/atf
-		dev-util/kyua
-	)
-"
 RDEPEND="!dev-util/pkgconfig"
 
 src_prepare() {
 	default
-
-	[[ ${PV} == 9999 ]] && eautoreconf
 
 	MULTILIB_CHOST_TOOLS=(
 		/usr/bin/pkgconf$(get_exeext)
@@ -42,21 +37,21 @@ src_prepare() {
 }
 
 multilib_src_configure() {
-	local myeconfargs=(
-		--with-system-includedir="${EPREFIX}/usr/include"
-		--with-system-libdir="${EPREFIX}/$(get_libdir):${EPREFIX}/usr/$(get_libdir)"
+	local emesonargs=(
+		-Dwith-system-includedir="${EPREFIX}/usr/include"
+		-Dwith-system-libdir="${EPREFIX}/$(get_libdir):${EPREFIX}/usr/$(get_libdir)"
 	)
-
-	ECONF_SOURCE="${S}" econf "${myeconfargs[@]}"
+	meson_src_configure
 }
 
 multilib_src_test() {
 	unset PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
-	default
+	meson_src_test
 }
 
 multilib_src_install() {
-	default
+	meson_src_install
+	rm -r "${ED}"/usr/share/doc/pkgconf
 
 	dosym pkgconf$(get_exeext) /usr/bin/pkg-config$(get_exeext)
 	dosym pkgconf.1 /usr/share/man/man1/pkg-config.1
@@ -68,6 +63,4 @@ multilib_src_install_all() {
 	if ! use native-symlinks; then
 		rm "${ED}"/usr/bin/{pkgconf,pkg-config}$(get_exeext) || die
 	fi
-
-	find "${ED}" -type f -name '*.la' -delete || die
 }

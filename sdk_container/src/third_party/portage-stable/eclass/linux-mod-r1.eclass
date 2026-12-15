@@ -1,4 +1,4 @@
-# Copyright 2023-2025 Gentoo Authors
+# Copyright 2023-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 # @ECLASS: linux-mod-r1.eclass
@@ -211,13 +211,11 @@ fi
 # @DEFAULT_UNSET
 # @DESCRIPTION:
 # Used with USE=modules-sign.  Can be set to hash algorithm to use
-# during signature generation.
+# during signature generation (e.g. sha512).
 #
 # Rather than set this, it is recommended to select using the kernel's
 # configuration to ensure proper support (e.g. CONFIG_MODULE_SIG_SHA256),
 # and then it will be auto-detected here.
-#
-# Valid values: sha512,sha384,sha256,sha224,sha1
 #
 # Default if unset: kernel CONFIG_MODULE_SIG_HASH's value
 
@@ -238,6 +236,11 @@ fi
 # eclass unsets the variable after use to mitigate the issue (notably
 # for shared binary packages), but use this with care.
 #
+# With OpenSSL 3 and newer, sign-file loads PKCS#11 keys through the
+# "pkcs11" provider (dev-libs/pkcs11-provider) and ignores
+# KBUILD_SIGN_PIN for them.  Pass the PIN in the URI (pin-value= or
+# pin-source=) or in the provider configuration instead.
+#
 # Default if unset: kernel CONFIG_MODULE_SIG_KEY's value which itself
 # defaults to certs/signing_key.pem
 
@@ -250,6 +253,15 @@ fi
 # If path is relative (e.g. "certs/name.x509"), it is assumed to be
 # relative to the kernel build directory being used.
 : "${MODULES_SIGN_CERT:=certs/signing_key.x509}"
+
+# @ECLASS_VARIABLE: MODULES_SIGN_GNUPGHOME
+# @USER_VARIABLE
+# @DEFAULT_UNSET
+# @DESCRIPTION:
+# Used with USE=modules-sign and a PKCS#11 MODULES_SIGN_KEY provided by
+# a module that talks to gpg-agent, such as app-crypt/scute.  Can be set
+# to the GnuPG home directory of an already running gpg-agent, see
+# SECUREBOOT_SIGN_GNUPGHOME in secureboot.eclass for details.
 
 # @ECLASS_VARIABLE: MODULES_KERNEL_MAX
 # @DEFAULT_UNSET
@@ -354,6 +366,7 @@ linux-mod-r1_pkg_setup() {
 	_modules_prepare_cross
 
 	_modules_sanity_gccplugins
+	_modules_sanity_objtool
 }
 
 # @FUNCTION: linux-mod-r1_src_compile
@@ -784,6 +797,14 @@ _modules_prepare_sign() {
 		_modules_sign_die "the private key '${MODULES_SIGN_KEY}' was not found"
 	[[ -f ${MODULES_SIGN_CERT} ]] ||
 		_modules_sign_die "the public key certificate '${MODULES_SIGN_CERT}' was not found"
+
+	if [[ -n ${MODULES_SIGN_GNUPGHOME} ]]; then
+		[[ -d ${MODULES_SIGN_GNUPGHOME} ]] ||
+			_modules_sign_die "MODULES_SIGN_GNUPGHOME '${MODULES_SIGN_GNUPGHOME}' is not a directory"
+		export GNUPGHOME=${MODULES_SIGN_GNUPGHOME}
+		# gpgsm takes lock files there; carried over into later phases
+		addwrite "${GNUPGHOME}"
+	fi
 }
 
 # @FUNCTION: _modules_prepare_toolchain
@@ -1224,8 +1245,11 @@ _modules_sanity_kernelversion() {
 		fi
 	fi
 
+	# wrt *, KV_EXTRA can have e.g. -p1 used by dist-kernel's version as
+	# _p1, ideally would check it too but this string can contain about
+	# anything so ignore it rather than try to figure out what it is
 	if use dist-kernel &&
-		! has_version "~virtual/dist-kernel-${KV_MAJOR}.${KV_MINOR}.${KV_PATCH}"
+		! has_version "=virtual/dist-kernel-${KV_MAJOR}.${KV_MINOR}.${KV_PATCH}*"
 	then
 		ewarn
 		ewarn "The kernel modules in ${CATEGORY}/${PN} are being built for"
@@ -1274,6 +1298,37 @@ _modules_sanity_modversion() {
 			die "module and source version mismatch in '${mod}'"
 		fi
 	done
+}
+
+# @FUNCTION: _modules_sanity_objtool
+# @INTERNAL
+# @DESCRIPTION:
+# Checks that the kernel's objtool is usable if it exists.  If not,
+# abort right away with an explanation rather than do so later with
+# a confusing error (bug #971092).
+#
+# Ever since it started to use binutils-libs in kernel >=6.19, it has
+# become likely to be broken whenever binutils-libs is upgraded.
+_modules_sanity_objtool() {
+	# ignore cross to keep this simple/safe without doing proper
+	# testing, albeit objtool should in theory be usable on CBUILD
+	tc-is-cross-compiler && return 0
+
+	local objtool=${KV_OUT_DIR}/tools/objtool/objtool
+	# if missing, assume this is a older kernel
+	if [[ -e ${objtool} ]]; then
+		"${objtool}" &>/dev/null
+
+		# without arguments objtool is likely to return 129 unless
+		# one of its libraries is missing which results in 127
+		if [[ ${?} -eq 127 ]]; then
+			eerror "Detected that '${objtool}' is not usable."
+			eerror "This is often because it uses old libraries that have been removed from"
+			eerror "the system. This can typically be fixed by rebuilding the kernel after"
+			eerror "doing \`make clean\` (or re-installing for distribution kernels)."
+			die "kernel ${KV_FULL} needs to be rebuilt"
+		fi
+	fi
 }
 
 # @FUNCTION: _modules_set_makeargs
