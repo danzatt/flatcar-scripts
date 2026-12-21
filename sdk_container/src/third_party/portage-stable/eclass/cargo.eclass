@@ -1,4 +1,4 @@
-# Copyright 1999-2025 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 # @ECLASS: cargo.eclass
@@ -21,7 +21,7 @@ if [[ -z ${_CARGO_ECLASS} ]]; then
 _CARGO_ECLASS=1
 
 if [[ -n ${RUST_NEEDS_LLVM} ]]; then
-		inherit llvm-r1
+	inherit llvm-r2
 fi
 
 if [[ -n ${CARGO_OPTIONAL} ]]; then
@@ -43,7 +43,7 @@ case ${EAPI} in
 			# than the oldest in-tree in future.
 			if [[ -z ${CARGO_BOOTSTRAP} ]]; then
 				if ver_test "${RUST_MIN_VER}" -lt "${_CARGO_ECLASS_RUST_MIN_VER}"; then
-					die "RUST_MIN_VERSION must be at least ${_CARGO_ECLASS_RUST_MIN_VER}"
+					die "RUST_MIN_VER must be at least ${_CARGO_ECLASS_RUST_MIN_VER}"
 				fi
 			fi
 		else
@@ -201,6 +201,22 @@ ECARGO_VENDOR="${ECARGO_HOME}/gentoo"
 # }
 # @CODE
 
+# @ECLASS_VARIABLE: CARGO_SKIP_TESTS
+# @DEFAULT_UNSET
+# @DESCRIPTION:
+# Optional array of test names to be skipped.
+# Should be defined before calling cargo_src_test.
+#
+# @CODE
+# src_test() {
+# 	local CARGO_SKIP_TESTS=(
+#		tests::filesystem
+#		tests::network
+# 	)
+# 	cargo_src_test --no-fail-fast
+# }
+# @CODE
+
 # @ECLASS_VARIABLE: ECARGO_HOME
 # @OUTPUT_VARIABLE
 # @DESCRIPTION:
@@ -257,6 +273,7 @@ _cargo_check_initialized() {
 
 # @FUNCTION: _cargo_set_crate_uris
 # @USAGE: <crates>
+# @INTERNAL
 # @DESCRIPTION:
 # Generates the URIs to put in SRC_URI to help fetch dependencies.
 # Constructs a list of crates from its arguments.
@@ -279,7 +296,7 @@ _cargo_set_crate_uris() {
 			name="${BASH_REMATCH[1]}"
 			version="${BASH_REMATCH[2]}"
 		fi
-		url="https://crates.io/api/v1/crates/${name}/${version}/download -> ${name}-${version}.crate"
+		url="https://static.crates.io/crates/${name}/${name}-${version}.crate"
 		CARGO_CRATE_URIS+="${url} "
 
 		# when invoked by pkgbump, avoid fetching all the crates
@@ -293,7 +310,7 @@ _cargo_set_crate_uris() {
 			local crate commit crate_uri crate_dir host repo_ext feat_expr
 
 			for crate in "${!GIT_CRATES[@]}"; do
-				IFS=';' read -r crate_uri commit crate_dir host <<< "${GIT_CRATES[${crate}]}"
+				IFS=';' read -rd '' crate_uri commit crate_dir host < <(printf %s "${GIT_CRATES[${crate}]}")
 
 				if [[ -z ${host} ]]; then
 					case "${crate_uri}" in
@@ -453,13 +470,22 @@ _cargo_gen_git_config() {
 	fi
 }
 
+# @FUNCTION: _cargo_needs_target
+# @INTERNAL
+# @DESCRIPTION:
+# Cargo does not apply flags to the build host when --target is given, even if
+# it is the native target, so only pass it when actually needed.
+_cargo_needs_target() {
+	tc-is-cross-compiler || { has multilib-build ${INHERITED} && ! multilib_is_native_abi; }
+}
+
 # @FUNCTION: cargo_target_dir
 # @DESCRIPTION:
 # Return the directory within target that contains the build, e.g.
 # target/aarch64-unknown-linux-gnu/release.
 cargo_target_dir() {
 	local abi
-	tc-is-cross-compiler && abi=/$(rust_abi)
+	_cargo_needs_target && abi=/$(rust_abi)
 	echo "${CARGO_TARGET_DIR:-target}${abi}/$(usex debug debug release)"
 }
 
@@ -492,10 +518,10 @@ cargo_update_crates () {
 	cargo_env "${@}" || die "Failed to update crates"
 }
 
-# @FUNCTION: cargo_src_unpack
+# @FUNCTION: cargo_crate_unpack
 # @DESCRIPTION:
-# Unpacks the package and the cargo registry.
-cargo_src_unpack() {
+# Unpack the *.crate files from ${A}.
+cargo_crate_unpack() {
 	debug-print-function ${FUNCNAME} "$@"
 
 	mkdir -p "${ECARGO_VENDOR}" "${S}" || die
@@ -507,9 +533,6 @@ cargo_src_unpack() {
 			*.crate)
 				crates+=( "${archive}" )
 				;;
-			*)
-				unpack "${archive}"
-				;;
 		esac
 	done
 
@@ -519,8 +542,7 @@ cargo_src_unpack() {
 		ebegin "Unpacking crates"
 		printf '%s\0' "${crates[@]}" |
 			xargs -0 -P "$(makeopts_jobs)" -n 1 -t -- \
-				tar -x -C "${ECARGO_VENDOR}" -f
-		assert
+				tar -x -C "${ECARGO_VENDOR}" -f || die
 		eend $?
 
 		while read -d '' -r shasum archive; do
@@ -547,19 +569,41 @@ cargo_src_unpack() {
 			eqawarn "'pycargoebuild --crate-tarball' to create one."
 		fi
 	fi
+}
 
+# @FUNCTION: cargo_src_unpack
+# @DESCRIPTION:
+# Unpacks the package and the cargo registry.
+cargo_src_unpack() {
+	debug-print-function ${FUNCNAME} "$@"
+
+	mkdir -p "${ECARGO_VENDOR}" "${S}" || die
+
+	local archive
+	for archive in ${A}; do
+		case "${archive}" in
+			*.crate)
+				;;
+			*)
+				unpack "${archive}"
+				;;
+		esac
+	done
+	cargo_crate_unpack
 	cargo_gen_config
 }
 
 # @FUNCTION: cargo_live_src_unpack
+# @USAGE: <path/to/Cargo.toml>
 # @DESCRIPTION:
-# Runs 'cargo fetch' and vendors downloaded crates for offline use, used in live ebuilds.
+# Runs 'cargo fetch --manifest-path ${S}/Cargo.toml' and vendors downloaded crates for offline use, used in live ebuilds.
 # NOTE: might require passing --frozen to cargo_src_configure if git dependencies are used.
 cargo_live_src_unpack() {
 	debug-print-function ${FUNCNAME} "$@"
 
 	[[ "${PV}" == *9999* ]] || die "${FUNCNAME} only allowed in live/9999 ebuilds"
 	[[ "${EBUILD_PHASE}" == unpack ]] || die "${FUNCNAME} only allowed in src_unpack"
+	[[ $# -gt 1 ]] && die "Usage: cargo_live_src_unpack [path_to_Cargo.toml]"
 
 	_cargo_check_initialized
 
@@ -595,8 +639,6 @@ cargo_live_src_unpack() {
 		umask "${EVCS_UMASK}" || die "Bad options to umask: ${EVCS_UMASK}"
 	fi
 
-	pushd "${S}" > /dev/null || die
-
 	# Respect user settings before cargo_gen_config is called.
 	if [[ ! ${CARGO_TERM_COLOR} ]]; then
 		[[ "${NOCOLOR}" = true || "${NOCOLOR}" = yes ]] && export CARGO_TERM_COLOR=never
@@ -612,13 +654,16 @@ cargo_live_src_unpack() {
 	addwrite "${ECARGO_REGISTRY_DIR}"
 	export CARGO_HOME="${ECARGO_REGISTRY_DIR}"
 
+	local path=${1:-"${S}/Cargo.toml"}
+	[[ -f ${path} ]] || die "${path} does not exist"
+
 	# Absence of quotes around offline arg is intentional, as cargo bails out if it encounters ''
 	einfo "${CARGO} fetch ${offline:+--offline}"
-	"${CARGO}" fetch ${offline:+--offline} || die #nowarn
+	"${CARGO}" fetch ${offline:+--offline} --manifest-path ${path} || die #nowarn
 
 	# Let cargo copy all required crates to "${WORKDIR}" for offline use in later phases.
 	einfo "${CARGO} vendor ${offline:+--offline} ${ECARGO_VENDOR}"
-	"${CARGO}" vendor ${offline:+--offline} "${ECARGO_VENDOR}" || die #nowarn
+	"${CARGO}" vendor ${offline:+--offline} "${ECARGO_VENDOR}" --manifest-path ${path} || die #nowarn
 
 	# Users may have git checkouts made by cargo.
 	# While cargo vendors the sources, it still needs git checkout to be present.
@@ -626,8 +671,6 @@ cargo_live_src_unpack() {
 	if [[ -d ${ECARGO_REGISTRY_DIR}/git && ! -L "${ECARGO_HOME}/git" ]]; then
 		ln -sv "${ECARGO_REGISTRY_DIR}/git" "${ECARGO_HOME}/git" || die
 	fi
-
-	popd > /dev/null || die
 
 	# Restore settings if needed.
 	[[ ${unset_color} ]] && unset CARGO_TERM_COLOR
@@ -776,7 +819,7 @@ cargo_env() {
 
 		# Only tell Cargo to cross-compile when actually needed to avoid the
 		# aforementioned build host vs target flag separation issue.
-		tc-is-cross-compiler || unset CARGO_BUILD_TARGET
+		_cargo_needs_target || unset CARGO_BUILD_TARGET
 
 		"${@}"
 	)
@@ -801,8 +844,12 @@ cargo_src_compile() {
 # In some cases workspaces need an alternative --path parameter.
 # Defaults to '--path ./' if no path is specified.
 # '--path ./somedir' can be passed directly to cargo_src_install.
+#
+# Banned starting EAPI 9.
 cargo_src_install() {
 	debug-print-function ${FUNCNAME} "$@"
+
+	[[ ${EAPI} = 8 ]] || die "cargo.eclass: src_install no longer provided since EAPI 9"
 
 	_cargo_check_initialized
 
@@ -826,7 +873,38 @@ cargo_src_test() {
 
 	_cargo_check_initialized
 
-	set -- "${CARGO}" test $(usex debug "" --release) ${ECARGO_ARGS[@]} "$@"
+	# This is the same as myfeatures in cargo_src_configure:
+	# Prefix all test names with '--skip'.
+	[[ -z ${CARGO_SKIP_TESTS} ]] && declare -a CARGO_SKIP_TESTS=()
+	local CARGO_SKIP_TESTS_TYPE=$(declare -p CARGO_SKIP_TESTS 2>&-)
+	if [[ "${CARGO_SKIP_TESTS_TYPE}" != "declare -a CARGO_SKIP_TESTS="* ]]; then
+		die "CARGO_SKIP_TESTS must be declared as an array"
+	fi
+
+	local skip=( "${CARGO_SKIP_TESTS[@]/#/--skip=}" )
+
+	# The skip args must be passed to the test harness, after a '--' on
+	# the command line of cargo test.
+	# To avoid breakage if the caller of cargo_src_test also passes '--',
+	# we split the caller args and group the skip args together with the
+	# caller args.
+	local args=( "$@" )
+
+	local i sep="${#args[@]}"
+	for i in "${!args[@]}"; do
+		if [[ ${args[i]} == -- ]]; then
+			sep=${i}
+			break
+		fi
+	done
+
+	local cargo_test_args=( "${args[@]:0:sep}" )
+	local test_harness_args=( -- "${skip[@]}" "${args[@]:sep+1}" )
+
+	set -- "${CARGO}" test $(usex debug "" --release) \
+		${ECARGO_ARGS[@]} \
+		"${cargo_test_args[@]}" \
+		"${test_harness_args[@]}"
 	einfo "${@}"
 	cargo_env "${@}" || die "cargo test failed"
 }
